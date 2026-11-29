@@ -3,11 +3,12 @@ landscape — SWAG 0119.PAS "Landscape" (Marcin Borkowski, 1994-08-24) on the ES
 The 1994 DOS/VGA voxel-terrain flyover, kept **line-aligned** with the
 original with its constants retuned to the panel (parameters only — the
 algorithm structure is untouched), driven through esp_lcd — no LVGL, no
-adapter, no C glue. Uses two units added for this app (see the repo's
-units/README.md for the L1/L2 grammar): `c_bmi270` (L1 binding of
-espressif/bmi270_sensor) and `imuattitude` (L2: the two tilt angles off
-the accelerometer, with the boot-pose baseline and the orientation
-formulas).
+adapter, no C glue. One source, two board variants (Mosaico default;
+Waveshare 3.5C with `-dVARIANT_WAVESHARE`) — the resolution/FOCAL_Y
+constants and the IMU backend in the `uses` clause follow that define.
+The IMU lives in `units/imuattitude/` (core + per-chip L1/backend
+pairs; see its README): the board facts (chip, address) come from each
+SDK project's BMGR `imu` custom-device declaration.
 
 ## Fidelity architecture
 
@@ -29,7 +30,7 @@ section and is called where the original had its DOS counterparts:
 | `asm int10 $13 end;` | `vga_setmode;` — clear panel buffers |
 | `port[$3C8]/[$3C9]` palette load | `vga_setmode;` — pal → 128-entry BE RGB565 LUT |
 | `draw(): …; move(scr^,A000:0,64000)` | `draw(): …; vga_flush` |
-| `case readkey of #75/#77/#72/#80` | `dir+ctrl_dturn; y+ctrl_dy; x+ctrl_dx` — the "keys" are three integers the background ctrl task publishes (BMI270 tilt steering: lean = the #75/#77 turns, flat/vertical = the #72/#80 fwd/back; wander simulation when the sensor is absent). All float math and the I2C read live in that task; the frame loop is integer-only |
+| `case readkey of #75/#77/#72/#80` | `dir+ctrl_dturn; y+ctrl_dy; x+ctrl_dx` — the "keys" are three integers the background ctrl task publishes (IMU tilt steering: lean = the #75/#77 turns, flat/vertical = the #72/#80 fwd/back; wander simulation when the sensor is absent). All float math and the I2C read live in that task; the frame loop is integer-only |
 
 Complete deviation list from verbatim (also in the file header):
 
@@ -77,7 +78,8 @@ mountains). One line.
 
 ## Tilt steering (the arrow keys' replacement)
 
-Mosaico has no keys but has a BMI270 on I2C (0x69, SDO high). The
+Mosaico has no keys but has a BMI270 on I2C (declared in the board's
+BMGR `imu` device, address 0x69 - SDO high). The
 C-side gesture demo (`mosaico-s31/main/imu_gesture.c`) classifies
 discrete shake/tilt/flip events (1.2 s cooldown, no direction) — fine
 for notifications, useless for steering. This app binds the same
@@ -85,7 +87,8 @@ component's driver API (`espressif__bmi270_sensor`, precompiled
 `6.1/esp32s31/libbmi270_sensor.a` linked by full path) and reads the
 accelerometer's gravity vector once per frame:
 
-- **lean** `atan2(ax, az)` → the 94 #75/#77 turns, proportional to the
+- **lean** `atan2(ax, √(ay²+az²))` (baseline-relative ax) → the 94
+  #75/#77 turns, proportional to the
   lean angle, capped at the original's 10°/frame (dead zone 12°, full
   at 45°);
 - **tilt** `atan2(√(ax²+ay²), az)` → 0° flat = #72 forward, >55°
@@ -151,13 +154,14 @@ entirely if ever needed.
 ## Build
 
 ```sh
+# Mosaico (default variant; BMI270 backend)
 cd examples/landscape
 ESP_FPC_ROOT=/mnt/storage/fpc-cross \
 ESP32_SDK_PROJECT=/mnt/storage/fpc-esp/mosaico-s31 \
 ../../scripts/build.sh landscape.pas --soc esp32s31 \
     --lib espressif__esp_board_manager --lib gen_bmgr_codes \
     --lib esp_lcd --lib espressif__esp_lcd_co5300 \
-    --lib waveshare__esp_lcd_touch_cst9217 --lib espressif__esp_lcd_touch \
+    --lib espressif__esp_lcd_touch_cst9220 --lib espressif__esp_lcd_touch \
     --lib espressif__esp_codec_dev --lib espressif__i2c_bus \
     --lib espressif__button --lib espressif__bq27220 \
     --lib espressif__esp_video --lib espressif__esp_cam_sensor \
@@ -168,7 +172,23 @@ ESP32_SDK_PROJECT=/mnt/storage/fpc-esp/mosaico-s31 \
     --lib esp_driver_i2c --lib esp_driver_i2s --lib esp_driver_ledc \
     --lib esp_hal_ledc --lib esp_hal_gpio --lib esp_hal_lcd \
     --lib esp_hal_i2c --lib esp_hal_i2s --lib esp_timer --lib esp_partition \
+    --lib freertos \
     --lib log --lib vfs --lib esp_system
+
+# Waveshare 3.5C (-dVARIANT_WAVESHARE selects qmi8658imu + the 480x320
+# constants; the qmi8658 archive resolves via the unit's {$linklib})
+ESP_FPC_ROOT=/mnt/storage/fpc-cross \
+ESP32_SDK_PROJECT=/mnt/storage/fpc-esp/waveshare-s3-bmgr \
+../../scripts/build.sh landscape.pas --soc esp32s3 -dVARIANT_WAVESHARE \
+    --lib espressif__esp_board_manager --lib gen_bmgr_codes \
+    --lib esp_lcd --lib espressif__esp_lcd_st7796 \
+    --lib espressif__esp_lcd_touch --lib espressif__esp_lcd_touch_ft5x06 \
+    --lib freertos --lib esp_pm \
+    --lib esp_driver_gpio --lib esp_driver_spi --lib esp_driver_i2c \
+    --lib esp_driver_ledc --lib esp_driver_dma --lib esp_driver_usb_serial_jtag \
+    --lib esp_hal_gpio --lib esp_hal_lcd --lib esp_hal_i2c --lib esp_hal_ledc \
+    --lib esp_hal_gpspi --lib esp_hal_mspi --lib esp_hal_dma --lib esp_hal_uart \
+    --lib esp_timer --lib esp_partition --lib log --lib vfs --lib esp_system
 ```
 
 The camera family (`esp_video`, `esp_cam_sensor`, `esp_driver_cam`,

@@ -17,7 +17,7 @@
   The component ships per-IDF-version precompiled archives; link with
   the full path, e.g.
   --lib <sdk>/managed_components/espressif__bmi270_sensor/<ver>/<chip>/libbmi270_sensor.a
-  (whole-archived by build.sh --lib).
+  (build.sh resolves the archive and injects it into link.res's GROUP(...)).
 
   Layout facts (riscv32 ILP32, verified against the component headers):
     pointer 4 B, C int 4 B, C enum 4 B. -$PACKRECORDS C matches gcc

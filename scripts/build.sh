@@ -572,6 +572,36 @@ if [ -f "$BMGR_GEN_A" ]; then
     BMGR_U_FLAGS="$BMGR_U_FLAGS -u ov3640_detect"
   grep -aq '^#define CONFIG_CAMERA_SC101IOT 1' "$CFGH" 2>/dev/null && \
     BMGR_U_FLAGS="$BMGR_U_FLAGS -u sc101iot_detect"
+  # The board pack's own C sources (board_runtime.c, battery_monitor.c,
+  # setup_device.c, local-component factories, ...) carry their BMGR
+  # registrations (esp_board_entry_* / esp_board_extra_func_* descriptors -
+  # e.g. the CO5300 3V3 rail ops behind lcd_power_ctrl, the strong
+  # esp_board_runtime_pre_init that selects v1.0/v1.2 tables) as LOCAL
+  # symbols in unreferenced members: -u cannot pull local symbols, and weak
+  # references from the generated code satisfy themselves from BMGR's weak
+  # defaults. Without whole-archive the members never linked: the rail
+  # never got driven (black panel, dead touch/IMU on the shared bus, found
+  # 2026-11-29). Scan every SDK archive for the descriptor symbols and pull
+  # the carrying members explicitly (plain object paths are valid GROUP
+  # grammar; archive(member) is not, and absolute paths get sysroot-remapped
+  # to "not found" - hence extract + bare basename + SEARCH_DIR below).
+  BMGR_AR="${TC_BIN}/${BIN_PREFIX}ar"
+  BMGR_NM="${TC_BIN}/${BIN_PREFIX}nm"
+  if [ -x "$BMGR_AR" ] && [ -x "$BMGR_NM" ]; then
+    BMGR_SCAN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/esp-units-bmgrscan.XXXXXX")
+    trap 'rm -rf "$LD_SHIM_DIR" "$BMGR_SCAN_DIR"' EXIT
+    for a in $(find "$PRJ/build/esp-idf" -name '*.a' 2>/dev/null | \
+               grep -v '/libespressif__esp_board_manager\.a$'); do
+      for m in $("${BMGR_NM}" -A "$a" 2>/dev/null | \
+                 awk '/esp_board_(entry|extra_func)_[a-z0-9_]+/ && $2 != "U" \
+                      { s = $1; sub(/:[^:]*$/, "", s); sub(/^.*:/, "", s); print s }' \
+                 | sort -u); do
+        f="$BMGR_SCAN_DIR/$(basename "$a")-$m"
+        "${BMGR_AR}" p "$a" "$m" > "$f" 2>/dev/null || continue
+        GROUP_LIBS="$GROUP_LIBS $f"
+      done
+    done
+  fi
 fi
 
 # --- OTG CDC console (usb_hs_console component in the SDK project) -----------
@@ -595,8 +625,8 @@ fi
 
 if [ -n "$GROUP_LIBS" ] || [ -n "$BMGR_U_FLAGS" ]; then
   LD_SHIM_DIR=$(mktemp -d "${TMPDIR:-/tmp}/esp-units-ld.XXXXXX")
-  trap 'rm -rf "$LD_SHIM_DIR"' EXIT
-  export GROUP_LIBS BMGR_U_FLAGS REAL_LD="$TC_BIN/${BIN_PREFIX}ld"
+  trap 'rm -rf "$LD_SHIM_DIR" "$BMGR_SCAN_DIR"' EXIT
+  export GROUP_LIBS BMGR_U_FLAGS REAL_LD="$TC_BIN/${BIN_PREFIX}ld" BMGR_SCAN_DIR
   cat >"$LD_SHIM_DIR/${BIN_PREFIX}ld" <<'EOF'
 #!/bin/sh
 EXTRA_LD_FLAGS=
@@ -607,12 +637,18 @@ for a in "$@"; do
         if [ -n "$BMGR_U_FLAGS" ] && grep -Eq '(-l|lib)espressif__esp_board_manager' "$a" 2>/dev/null; then
           EXTRA_LD_FLAGS="$BMGR_U_FLAGS"
         fi
-        python3 - "$a" "$GROUP_LIBS" <<'PY'
+        python3 - "$a" "$GROUP_LIBS" "${BMGR_SCAN_DIR:-}" <<'PY'
 import os, sys
 res_path, libs_str = sys.argv[1], sys.argv[2]
+scan_dir = sys.argv[3] if len(sys.argv) > 3 else ""
+# bare names resolve via SEARCH_DIR; absolute paths in GROUP get
+# sysroot-remapped by ld and "not found"
 libs = [os.path.basename(p) for p in libs_str.split() if p]
 if libs:
     txt = open(res_path, "r").read()
+    if scan_dir and 'SEARCH_DIR("%s/")' % scan_dir not in txt:
+        txt = txt.replace("GROUP(\n",
+            'SEARCH_DIR("%s/")\nGROUP(\n' % scan_dir, 1)
     needle = "GROUP(\n"
     if needle in txt:
         txt = txt.replace(needle, needle + "\n".join(libs) + "\n", 1)

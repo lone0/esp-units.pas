@@ -163,8 +163,8 @@ uses the `c` prefix for C-library bindings: `cthreads`, `cmem`, `cwstring`):
 
 | Layer | Name grammar | Nature | Units |
 |---|---|---|---|
-| L1 binding | `c_<C component short name>` | hand-converted C-header shadow: `cdecl; external` functions keep their C names; records are C-ABI-true (`{$packrecords C}`, `{$minenumsize 4}`, sizes verified against the C build) | `c_bmgr`, `c_esp_lcd`, `c_lvgl_adapter`, `c_lvgl`, `c_bmi270` |
-| L2 native | functional name, no `c_` prefix | Pascal-idiomatic service built on L1: advanced records with static methods, value-semantics config, `esp_err_t` visible, no exceptions | `boarddisplay` (panel chain), `boardlvgl` (LVGL facade), `mosaico_helpers` (app-opt-in vendor helpers), `imuattitude` (the functional `idfheap` and the `espatomics` sub-project predate the grammar and are L2 by nature) |
+| L1 binding | `c_<C component short name>` | hand-converted C-header shadow: `cdecl; external` functions keep their C names; records are C-ABI-true (`{$packrecords C}`, `{$minenumsize 4}`, sizes verified against the C build) | `c_bmgr`, `c_esp_lcd`, `c_lvgl_adapter`, `c_lvgl`, `c_bmi270`, `c_qmi8658` |
+| L2 native | functional name, no `c_` prefix | Pascal-idiomatic service built on L1: advanced records with static methods, value-semantics config, `esp_err_t` visible, no exceptions | `boarddisplay` (panel chain), `boardlvgl` (LVGL facade), `mosaico_helpers` (app-opt-in vendor helpers), `imuattitude` (core) + `bmi270imu`/`qmi8658imu` (chip backends; the group in `units/imuattitude/`) (the functional `idfheap` and the `espatomics` sub-project predate the grammar and are L2 by nature) |
 
 Rules the grammar enforces:
 
@@ -247,15 +247,19 @@ SPI policy (`pclk_hz`, `psram_dma_direct`) lives in
 `MosaicoSetBrightness` (CO5300 register BMGR does not model). L2 facades
 use yaml-as-is `Start`. App-opt-in (`units/mosaico_helpers.pp`).
 
-## `imuattitude` — tilt angles (L2)
+## `units/imuattitude/` — the IMU component (tilt angles)
 
-`TImuAttitude.InitBmi270(periph_name, addr)` opens the BMI270 on the BMGR
-bus (borrowed handle; the bus lifecycle stays BMGR's), configures
-accelerometer +-4G/100 Hz and samples the boot-pose lateral baseline;
-`Read` returns roll (pose-relative) + tilt (gravity-absolute). Honest
-boundary: roll+pitch only — yaw needs gyro/magnetometer fusion and is not
-provided. L1 below: `c_bmi270`. Consumer: `../examples/landscape/`.
-
+A self-contained directory: the chip-agnostic core (`imuattitude`:
+boot-pose baseline + the two tilt formulas, no I/O) and per-chip
+L1 + backend pairs (`c_bmi270`+`bmi270imu`, `c_qmi8658`+`qmi8658imu`).
+The board facts (chip, address, optional z_inverted) live in each SDK
+project's BMGR yaml as an `imu` custom device; the backends read that
+declaration, so `TImuTilt.Start` takes no arguments. Consumers pick the
+backend in the uses clause; everything else is identical across boards.
+Contract + adaptation recipes + the known C-archive gap (the QMI
+header's mg/mps2 variants are declared but not defined in the shipped
+archive): `units/imuattitude/README.md`. Test vehicle:
+`../examples/landscape/` (the acceptance run for both backends).
 ## `esp-units.pas` root
 
 The repo ships `units/` in reusable form; automation lives in `scripts/`
@@ -264,7 +268,7 @@ Where to look for what:
 
 | Directory | Content |
 |---|---|
-| `units/` | `idfheap` + self-contained `espatomics/` sub-project + L1 bindings (`c_bmgr`, `c_esp_lcd`, `c_lvgl_adapter`, `c_lvgl`, `c_bmi270`) + L2 (`boarddisplay` panel chain, `boardlvgl` LVGL facade, `mosaico_helpers`, `imuattitude`) |
+| `units/` | `idfheap` + self-contained `espatomics/` sub-project + L1 bindings (`c_bmgr`, `c_esp_lcd`, `c_lvgl_adapter`, `c_lvgl`, `c_bmi270`, `c_qmi8658`) + L2 (`boarddisplay` panel chain, `boardlvgl` LVGL facade, `mosaico_helpers`, `imuattitude/` = IMU core + chip backends) |
 | `units/espatomics/` | ESP.Atomics docs + sources (see its `AGENTS.md`) |
 | `tests/` | compiler verification + demonstration programs (`tests/README.md` per test) |
 | `scripts/` | build / QEMU / flash automation, SoC-parameterized |

@@ -21,23 +21,24 @@ program landscape;
     draw(): ...; move(scr^,A000:0)     draw(): ...; vga_flush
     case readkey of #75/#77/#72/#80    dir+ctrl_dturn; y+ctrl_dy; x+ctrl_dx
                                        (ctrl_* = "key state", refreshed by
-                                       the background ctrl_task: BMI270
-                                       tilt steering, or wander simulation
+                                       the background ctrl_task: IMU tilt
+                                       steering, or wander simulation
                                        when the sensor is absent - the
                                        frame loop cannot tell which)
 
-  Native-resolution parameter mapping (draw's inline constants; each is
-  the 94 value times the resolution ratio, FOCAL_Y additionally carries
-  the mode-13h pixel aspect so the square panel reproduces what a 4:3
-  CRT actually showed - world anisotropy 10:1):
-    320 -> 480 (panel width)      64000 -> 480*480*2 (16 bpp surface)
-    160/100 -> 240 (center/horizon)
-    360 -> 540 = 360 x 1.5
-     30 ->  54 =  30 x 1.5 x 1.2
-    318 -> 478 = 480-2 clip       300 -> 450 (span fill, x 1.5)
-    rng sentinel 200 -> 480, byte -> word (values exceed 255)
+  Native-resolution parameter mapping (draw's constants are the symbols
+  of the hardware configuration section; each is the 94 value times the
+  resolution ratio, FOCAL_Y additionally carries the mode-13h pixel
+  aspect so the panel reproduces what a 4:3 CRT actually showed - world
+  anisotropy 10:1):
+    320 -> W (panel width)        64000 -> W*H*2 (16 bpp surface)
+    160/100 -> CENTER_X/CENTER_Y (center/horizon)
+    360 -> X_SPAN = 360 x W/320
+     30 -> FOCAL_Y (per variant; see the hardware section)
+    318 -> CLIP_X = W-2 clip      300 -> FILL_SPAN (span fill, x W/320)
+    rng sentinel 200 -> H, byte -> word (values exceed 255)
   The palette lookup moved into draw's paint line (scr[..] := lut[mpc]):
-  scr is now a 480x480 BE-RGB565 double buffer (frame[0]/[1] in PSRAM,
+  scr is now a W x H BE-RGB565 double buffer (frame[0]/[1] in PSRAM,
   flipped by vga_flush) - no expansion pass, no stretch; the DAC's
   index-to-RGB job happens where the index byte was stored.
 
@@ -48,13 +49,13 @@ program landscape;
        verbatim because the pad makes them in-block). The pad is zeroed
        - the same fresh-heap zeros DOS used to hand back.
     3. scr: was one 64000-byte palette-index buffer; now a pointer into
-       the 480x480 BE-RGB565 double panel buffer, painted through the
+       the W x H BE-RGB565 double panel buffer, painted through the
        LUT (the DAC's job, at paint time) and flipped by the adapter.
-       draw's constants are retuned per the table above; rng grew to
-       word[0..481] for the same reason.
+       draw's constants are the hardware section's symbols; rng grew to
+       word[0..W+1] for the same reason.
     4. the readkey steering branch consumes ctrl_dturn/dx/dy - three
        integers the background ctrl_task recomputes every 333 ms from
-       the BMI270's gravity vector (lean = the 94 #75/#77 turns,
+       the board IMU's gravity vector (lean = the 94 #75/#77 turns,
        proportional, capped at 10 deg/frame; flat = #72 forward,
        vertical = #80 backward, dead zone = hover) or, sensor absent,
        from a wander simulation. All float math and the I2C read live
@@ -88,19 +89,21 @@ program landscape;
       tail bytes so the write stays in-allocation (without it: heap
       corruption -> delayed abort -> black screen, found the hard way).
 
-  Performance: ~30 fps - bounded by the ~30 ms column-strided paint
-  into PSRAM (cache-line fetch+writeback amplification); the flush and
-  control add ~1 ms. Fidelity note: the original ran ~15-20 fps on a
-  486; this port outpaces it.
+  Performance: ~28-30 fps on Mosaico, ~23 fps on the 3.5C - bounded by
+  the column-strided paint into PSRAM (cache-line fetch+writeback
+  amplification); the flush and control add ~1 ms. Fidelity note: the
+  original ran ~15-20 fps on a 486; this port outpaces it.
 
-  Build (SDK anchor = the Mosaico project):
+  Build - one source, two variants; the anchor project and the -d define
+  select the board (Mosaico default, Waveshare with -dVARIANT_WAVESHARE):
 
+    # Mosaico (BMI270 via bmi270imu; 480x480)
     ESP_FPC_ROOT=/mnt/storage/fpc-cross \
     ESP32_SDK_PROJECT=/mnt/storage/fpc-esp/mosaico-s31 \
     ../../scripts/build.sh landscape.pas --soc esp32s31 \
         --lib espressif__esp_board_manager --lib gen_bmgr_codes \
         --lib esp_lcd --lib espressif__esp_lcd_co5300 \
-        --lib waveshare__esp_lcd_touch_cst9217 --lib espressif__esp_lcd_touch \
+        --lib espressif__esp_lcd_touch_cst9220 --lib espressif__esp_lcd_touch \
         --lib espressif__esp_codec_dev --lib espressif__i2c_bus \
         --lib espressif__button --lib espressif__bq27220 \
         --lib espressif__esp_video --lib espressif__esp_cam_sensor \
@@ -109,10 +112,28 @@ program landscape;
         --lib esp_driver_i2c --lib esp_driver_i2s --lib esp_driver_ledc \
         --lib esp_hal_ledc --lib esp_hal_gpio --lib esp_hal_lcd \
         --lib esp_hal_i2c --lib esp_hal_i2s --lib esp_timer --lib esp_partition \
+        --lib freertos \
+        --lib /mnt/storage/fpc-esp/mosaico-s31/managed_components/espressif__bmi270_sensor/6.1/esp32s31/libbmi270_sensor.a \
         --lib log --lib vfs --lib esp_system
 
+    # Waveshare 3.5C (QMI8658 via qmi8658imu; 480x320; note -dVARIANT_WAVESHARE)
+    ESP_FPC_ROOT=/mnt/storage/fpc-cross \
+    ESP32_SDK_PROJECT=/mnt/storage/fpc-esp/waveshare-s3-bmgr \
+    ../../scripts/build.sh landscape.pas --soc esp32s3 -dVARIANT_WAVESHARE \
+        --lib espressif__esp_board_manager --lib gen_bmgr_codes \
+        --lib esp_lcd --lib espressif__esp_lcd_st7796 \
+        --lib espressif__esp_lcd_touch --lib espressif__esp_lcd_touch_ft5x06 \
+        --lib freertos --lib esp_pm \
+        --lib esp_driver_gpio --lib esp_driver_spi --lib esp_driver_i2c \
+        --lib esp_driver_ledc --lib esp_driver_dma --lib esp_driver_usb_serial_jtag \
+        --lib esp_hal_gpio --lib esp_hal_lcd --lib esp_hal_i2c --lib esp_hal_ledc \
+        --lib esp_hal_gpspi --lib esp_hal_mspi --lib esp_hal_dma --lib esp_hal_uart \
+        --lib esp_timer --lib esp_partition --lib log --lib vfs --lib esp_system
+
   (the camera family comes from the whole-archived BMGR registry, which
-  references dev_camera even though this app never opens a camera)
+
+  (the camera family comes from the BMGR registry, which references
+  dev_camera even though this app never opens a camera)
 
   Flash: mkflash --soc esp32s31 --tight + esptool --no-stub - see README.md. }
 
@@ -121,13 +142,49 @@ program landscape;
 
 uses
   idfheap,           { MUST be first: installs the IDF heap manager }
-  fthreads,          { BeginThread = the ctrl task (replaces the
-                       xTaskCreatePinnedToCore external below) }
+  fthreads,          { BeginThread = the ctrl task }
   c_bmgr,            { esp_board_manager binding (units/, L1) }
   c_esp_lcd,         { esp_lcd panel ops binding (units/, L1) }
   boarddisplay,      { L2 panel chain: yaml-as-is BMGR display_lcd }
-  imuattitude,       { TImuAttitude: two tilt angles off the BMI270 (L2) }
+  {$ifdef VARIANT_WAVESHARE}
+  qmi8658imu,        { the board IMU's tilt backend (units/imuattitude/) }
+  {$else}
+  bmi270imu,         { the board IMU's tilt backend (units/imuattitude/) }
+  {$endif}
   Math;              { arctan2 for the ctrl task's homing guard }
+
+{ ============================================== hardware configuration }
+{ One source, two board variants: pick the variant with the build
+  command (-dVARIANT_WAVESHARE for the 3.5C, nothing for Mosaico) -
+  the IMU backend in the uses clause follows the same define. Swapping
+  the variant also means swapping the build anchor and closure (see
+  the Build section). Everything past this section consumes the
+  symbols only; comments stay hardware-neutral. }
+
+{$ifdef VARIANT_WAVESHARE}
+const
+  W = 480;
+  H = 320;
+
+  { vertical projection scale - the 94 30 as seen on this panel.
+    Hand-set: the width ratio covers the x axis; the pixel-aspect
+    factor is a display property }
+  FOCAL_Y = 45;                { the 94 30 x 1.5 (square pixels) }
+{$else}
+const
+  W = 480;
+  H = 480;
+
+  FOCAL_Y = 54;                { the 94 30 x 1.5 x 1.2 }
+{$endif}
+
+{ the 94 draw constants, re-derived from W/H - do not hand-edit }
+const
+  CENTER_X  = W div 2;         { the 94 160 }
+  CENTER_Y  = H div 2;         { the 94 100 - the horizon row }
+  X_SPAN    = 360 * W div 320; { the 94 360 }
+  FILL_SPAN = 300 * W div 320; { the 94 300 }
+  CLIP_X    = W - 2;           { the 94 318 }
 
 { ==================================================== ESP adapter - C ABI }
 
@@ -176,8 +233,8 @@ var
  mp : ^lrgarr;                        { 94: mp,scr : ^lrgarr - scr 重定为
   面板像素宽的 16 位双缓冲指针(适配层), 见 draw }
  scr : ^cuint16;
- rng : array[0..481]of word;          { 94: array[0..320]of byte - 480 列 +
-  480 哨兵值需 word }
+ rng : array[0..W+1]of word;          { 94: array[0..320]of byte - W 列 +
+  W 哨兵值需 word }
  dir,i,x,y : integer;
  diff : integer;                      { 归航逐帧追踪用的角差(适配层) }
 
@@ -186,41 +243,26 @@ var
 const
   TAG = 'LANDSCAPE';
 
-  { panel geometry (480x480, RGB565 BE, rotation identity) }
-  W = 480;
-  H = 480;
-
   { no TE sync: flushes start at a random phase of the panel scan, so
     roughly a third of the frames show a tear line (measured, A/B'd on
     hardware) - accepted in exchange for keeping the loop dead simple.
     The flush path still blocks a few ms per frame inside the SPI driver
     (descriptor recycling), which feeds the idle task / watchdog }
-  TSK_NO_AFFINITY = $7FFFFFFF;   { the EFFECTIVE constant in IDF 6.1
-                            (FreeRTOS-Kernel/include/freertos/task.h).
-                            Do NOT use -1: a stale copy of this header
-                            (FreeRTOS-Kernel-SMP/...) defines it as -1,
-                            but xTaskCreatePinnedToCore asserts
-                            core_id in 0,1,$7FFFFFFF - passing -1
-                            fails the assert and aborts with the
-                            console dead (a silent reset that cost a
-                            long bisect; root-caused by disassembling
-                            the kernel entry + a C-probe experiment) }
 
   { tail slack for the 94 row-overpaint quirk: the paint loop writes one
     row past the frame at the first touch of each column (rng sentinel
-    480) - 960 B/frame on the native-480 surface. The original had the
+    H) - 2*W bytes/frame. The original had the
     same overpaint inside its own 65535-byte allocation; the slack keeps
     it inside ours. Without it: adjacent-heap-header corruption ->
     delayed abort -> panic-reboot loop -> black panel. }
   FRAME_SLACK = 2048;
 
-  { BMI270 tilt steering (the 94 keys' replacement): addr 0x69 (SDO high,
-  same as imu_gesture.c), accel-only, +-4G/100Hz like the official BSP
-  defaults. Mapping: lean left/right = the 94 #75/#77 turns (proportional
-  to lean, capped at the original's 10 deg/frame); flat = #72 forward,
-  vertical = #80 backward, dead zone between = hover (the original
-  moved only on keypress). Homing always guards the map edge }
-  BMI270_I2C_ADDR = $69;     { board fact: SDO pulled high }
+  { tilt steering (the 94 keys' replacement): the sensor and its address
+    come from the board's BMGR `imu` declaration via the backend used in
+    the uses clause. Mapping: lean left/right = the 94 #75/#77 turns
+    (proportional to lean, capped at the original's 10 deg/frame); flat =
+    #72 forward, vertical = #80 backward, dead zone between = hover (the
+    original moved only on keypress). Homing always guards the map edge }
   ROLL_DEAD  = 12;                  { deg of lean before steering starts }
   ROLL_FULL  = 45;                  { deg of lean = full 10 deg/frame turn }
   PITCH_FWD  = 25;                  { tilt below = forward (#72) }
@@ -289,14 +331,14 @@ var
   ctrl_desired: integer;           { homing target heading (deg) }
   ctrl_home: boolean;              { camera outside the roam box }
 
-  tilt: TImuAttitude;              { sensor = tilt steering; imu = nil ->
+  tilt: TImuTilt;                  { sensor = tilt steering; imu = nil ->
                                       the ctrl task runs the wander
                                       simulation instead }
 
 
 { the background control task = the 94 readkey branch's "other side".
   Every CTRL_PERIOD_MS it recomputes the key state and publishes it as
-  three integers: sensor steering when the BMI270 is up (all the float
+  three integers: sensor steering when the IMU is up (all the float
   math - atan2 angles, movement vector - happens HERE), the wander
   simulation when it is not. The frame loop just applies the numbers;
   it neither knows nor cares where they came from }
@@ -384,11 +426,15 @@ begin
   { BMI270 tilt steering: the sensor chain (open on the BMGR i2c_master
      bus, config, boot-pose baseline) lives in the imuattitude unit;
      failure just means the ctrl task falls back to the wander simulation }
-  if tilt.InitBmi270('i2c_master', BMI270_I2C_ADDR) then
-    writeln(TAG, ': I BMI270 up - tilt steering, lateral zero=',
-            tilt.ax0:5:2, 'g')
+  { tilt steering: the sensor chain (BMGR `imu` declaration -> bus,
+     open, config, boot-pose baseline) lives in the backend the uses
+     clause picked; failure just means the ctrl task falls back to the
+     wander simulation }
+  if tilt.Start then
+    writeln(TAG, ': I IMU up - tilt steering, lateral zero=',
+            tilt.att.ax0:5:2, 'g')
   else
-    writeln(TAG, ': W no BMI270 - wander simulation');
+    writeln(TAG, ': W no IMU - wander simulation');
 
   { double frame buffer, cache-line aligned for DMA,
     tail slack for the 94 row-overpaint quirk (see FRAME_SLACK) }
@@ -406,9 +452,8 @@ begin
 
   { the control task always runs (sensor steering or the wander sim).
     Created LAST so everything it touches is already up.
-    fthreads: same 8192 B stack, priority 1, tskNO_AFFINITY as the
-    xTaskCreate call had; a create failure halts with RunError(203)
-    instead of the W branch }
+    fthreads: 8192 B stack, priority 1, no affinity; a create failure
+    halts with RunError(203) instead of the W branch }
   BeginThread(nil, 8192, @ctrl_task, nil, 0, tid);
   writeln(TAG, ': I ctrl task up');
 end;
@@ -485,35 +530,34 @@ begin
  plasma(x1,yn,xn,y2); plasma(xn,yn,x2,y2);
 end;
 
-{ 94 的 draw, 结构逐行对齐, 常量原生 480x480(只调参数, 不动算法):
-  480/230400 = 320/64000 的面板原生值;  240 = 160/100 的中心/地平线;
-  540 = 360 x 1.5(分辨率);  54 = 30 x 1.5 x 1.2(分辨率 x mode-13h 在
-  4:3 CRT 上的像素纵横比) - 即方像素面板重现 94 玩家在 CRT 上看到的
-  实际比例(世界纵横比 10:1);  478 = 480-2 裁剪;  s 的 450 = 300 x 1.5;
-  rng 哨兵 200 -> 480。paint 行当场查 LUT 写 16 位面板缓冲(94 在 DAC);
+{ 94 的 draw, 结构逐行对齐, 常量符号化(只调参数, 不动算法):
+  面板原生值经头部硬件段的派生组给出(94 原值见各常量注释);
+  240 -> CENTER_X/CENTER_Y(160/100 的中心/地平线), 540 -> X_SPAN,
+  54 -> FOCAL_Y, 478 -> CLIP_X, s 的 450 -> FILL_SPAN,
+  rng 哨兵 200 -> H。paint 行当场查 LUT 写 16 位面板缓冲(94 在 DAC);
   scr 指向双缓冲之一, 翻转由 vga_flush 维护。 }
 procedure draw(xp,yp,dir : integer);
 var z,zobs,ix,iy,iy1,iyp,ixp,x,y,s,csf,snf,mpc,i,j : integer;
 begin
- for i:=0 to 481 do rng[i]:=480;  zobs:=100+mp^[256*yp+xp];
+ for i:=0 to W+1 do rng[i]:=H;  zobs:=100+mp^[256*yp+xp];
  csf:=round(256*cos(dir/180*pi)); snf:=round(256*sin(dir/180*pi));
- fillchar(scr^,480*480*2,0);
+ fillchar(scr^,W*H*2,0);
  for iy:=yp to yp+55 do
  begin
-  iy1:=1+2*(iy-yp); s:=4+450 div iy1;
+  iy1:=1+2*(iy-yp); s:=4+FILL_SPAN div iy1;
   for ix:=xp+yp-iy to xp-yp+iy do
   begin
    ixp:=xp+((ix-xp)*csf+(iy-yp)*snf) div 256;
    iyp:=yp+((iy-yp)*csf-(ix-xp)*snf) div 256;
-   x:=240+540*(ix-xp) div iy1;
-   if (x>=0) and (x+s<=478) then
+   x:=CENTER_X+X_SPAN*(ix-xp) div iy1;
+   if (x>=0) and (x+s<=CLIP_X) then
    begin
     z:=mp^[256*iyp+ixp]; mpc:=z shr 1;
-    if z<47 then z:=46;  y:=240+54*(zobs-z) div iy1;
-    if (y<=479) and (y>=0) then
+    if z<47 then z:=46;  y:=CENTER_Y+FOCAL_Y*(zobs-z) div iy1;
+    if (y<=H-1) and (y>=0) then
      for j:=x to x+s do
      begin
-      for i:=y to rng[j] do scr[480*i+j]:=lut[mpc];
+      for i:=y to rng[j] do scr[W*i+j]:=lut[mpc];
       if y<rng[j] then rng[j]:=y
      end;
    end;
